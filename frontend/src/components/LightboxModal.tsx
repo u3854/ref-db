@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   FileImage,
+  Loader2,
   Plus,
   Sparkles,
   Trash2,
@@ -40,6 +41,7 @@ export function LightboxModal({
 }: LightboxModalProps) {
   const [copiedPath, setCopiedPath] = useState(false);
   const [copiedImage, setCopiedImage] = useState(false);
+  const [copyingImage, setCopyingImage] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
   const [tagInput, setTagInput] = useState("");
   const [savingTag, setSavingTag] = useState(false);
@@ -51,6 +53,7 @@ export function LightboxModal({
   useEffect(() => {
     setCopiedPath(false);
     setCopiedImage(false);
+    setCopyingImage(false);
     setCopyError(null);
     setTagInput("");
     setConfirmDelete(false);
@@ -116,7 +119,10 @@ export function LightboxModal({
   };
 
   const handleCopyImage = async () => {
+    if (copyingImage) return;
     setCopyError(null);
+    setCopiedImage(false);
+    setCopyingImage(true);
     try {
       const response = await fetch(imgSrc);
       const blob = await response.blob();
@@ -140,6 +146,8 @@ export function LightboxModal({
       setTimeout(() => setCopiedImage(false), 1800);
     } catch (err) {
       setCopyError(err instanceof Error ? err.message : "Failed to copy image");
+    } finally {
+      setCopyingImage(false);
     }
   };
 
@@ -205,9 +213,20 @@ export function LightboxModal({
           </div>
 
           <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            <button type="button" className="btn btn-primary btn-sm" onClick={handleCopyImage}>
-              {copiedImage ? <Check size={14} /> : <FileImage size={14} />}
-              {copiedImage ? "Copied Image" : "Copy Image"}
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={handleCopyImage}
+              disabled={copyingImage}
+            >
+              {copyingImage ? (
+                <Loader2 size={14} className="spin" />
+              ) : copiedImage ? (
+                <Check size={14} />
+              ) : (
+                <FileImage size={14} />
+              )}
+              {copyingImage ? "Copying..." : copiedImage ? "Copied Image" : "Copy Image"}
             </button>
             <button type="button" className="btn btn-sm" onClick={handleCopyPath}>
               {copiedPath ? <Check size={14} /> : <Copy size={14} />}

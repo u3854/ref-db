@@ -91,6 +91,8 @@ def create_app(
     def health() -> HealthResponse:
         dev = ml_embedder.get_device_info()
         total_images, total_folders = db.get_stats()
+        stored_model = db.get_embedding_model()
+        needs_reindex = total_images > 0 and stored_model != cfg.siglip_model_id
         return HealthResponse(
             status="ok",
             device=dev["device"],
@@ -101,27 +103,43 @@ def create_app(
             total_images=total_images,
             total_folders=total_folders,
             image_max_edge=db.get_image_max_edge(cfg.image_max_edge),
+            ref_jpeg_quality=db.get_ref_jpeg_quality(cfg.ref_jpeg_quality),
+            siglip_model_id=cfg.siglip_model_id,
+            needs_reindex=needs_reindex,
         )
 
     @app.get("/api/settings", response_model=AppSettingsResponse)
     def get_settings() -> AppSettingsResponse:
         return AppSettingsResponse(
             image_max_edge=db.get_image_max_edge(cfg.image_max_edge),
+            ref_jpeg_quality=db.get_ref_jpeg_quality(cfg.ref_jpeg_quality),
             thumb_max_size=cfg.thumb_max_size,
             pose_max_edge=cfg.pose_max_edge,
             embed_batch_size=cfg.embed_batch_size,
+            siglip_model_id=cfg.siglip_model_id,
             models_dir=str(cfg.models_dir.resolve()),
             data_dir=str(cfg.data_dir.resolve()),
         )
 
     @app.patch("/api/settings", response_model=AppSettingsResponse)
     def update_settings(payload: AppSettingsUpdate) -> AppSettingsResponse:
-        new_edge = db.set_image_max_edge(payload.image_max_edge)
+        new_edge = (
+            db.set_image_max_edge(payload.image_max_edge)
+            if payload.image_max_edge is not None
+            else db.get_image_max_edge(cfg.image_max_edge)
+        )
+        new_quality = (
+            db.set_ref_jpeg_quality(payload.ref_jpeg_quality)
+            if payload.ref_jpeg_quality is not None
+            else db.get_ref_jpeg_quality(cfg.ref_jpeg_quality)
+        )
         return AppSettingsResponse(
             image_max_edge=new_edge,
+            ref_jpeg_quality=new_quality,
             thumb_max_size=cfg.thumb_max_size,
             pose_max_edge=cfg.pose_max_edge,
             embed_batch_size=cfg.embed_batch_size,
+            siglip_model_id=cfg.siglip_model_id,
             models_dir=str(cfg.models_dir.resolve()),
             data_dir=str(cfg.data_dir.resolve()),
         )
@@ -384,6 +402,13 @@ def create_app(
     @app.post("/api/index/cancel", response_model=IndexStatus)
     def cancel_index() -> IndexStatus:
         return indexer.cancel()
+
+    @app.post("/api/index/reindex", response_model=IndexStatus)
+    def start_reindex() -> IndexStatus:
+        try:
+            return indexer.start_reindex()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
 
     @app.get("/api/index/status", response_model=IndexStatus)
     def index_status() -> IndexStatus:

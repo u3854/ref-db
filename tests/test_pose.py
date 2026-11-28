@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from backend.ml.pose import (
+    _landmarks_confident,
     face_matrix_to_angles,
     pair_heads_and_torsos,
     rotation_matrix_to_euler,
@@ -88,3 +89,21 @@ def test_face_and_torso_angle_conventions():
     t_yaw, t_lean = torso_landmarks_to_angles(l_sh, r_sh, l_hip, r_hip)
     assert math.isclose(t_yaw, 45.0, abs_tol=0.2)
     assert abs(t_lean) < 0.2
+
+
+def test_landmarks_confident_rejects_low_visibility_or_off_frame():
+    good = [
+        SimpleNamespace(x=0.4, y=0.3, z=0.0, visibility=0.9, presence=0.95),
+        SimpleNamespace(x=0.6, y=0.3, z=0.0, visibility=0.85, presence=0.9),
+    ]
+    assert _landmarks_confident(good, good) is True
+
+    low_vis = [
+        SimpleNamespace(x=0.4, y=0.8, z=0.0, visibility=0.1, presence=0.9),
+    ]
+    assert _landmarks_confident(low_vis) is False
+
+    off_frame = [
+        SimpleNamespace(x=0.4, y=1.35, z=0.0, visibility=0.8, presence=0.8),
+    ]
+    assert _landmarks_confident(good, off_frame) is False

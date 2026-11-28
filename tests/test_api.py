@@ -179,6 +179,30 @@ def test_api_self_contained_storage_import_and_delete(tmp_path: Path):
         assert len(sim_matches) == 1
         assert sim_matches[0]["id"] == new_id
 
+        # Check /api/settings update (image_max_edge + ref_jpeg_quality) and /api/health reindex flag
+        db.set_embedding_model("google/siglip-base-patch16-224")
+        health_res = client.get("/api/health")
+        assert health_res.status_code == 200
+        assert health_res.json()["needs_reindex"] is True
+
+        patch_res = client.patch(
+            "/api/settings",
+            json={"image_max_edge": 1600, "ref_jpeg_quality": 78},
+        )
+        assert patch_res.status_code == 200
+        assert patch_res.json()["image_max_edge"] == 1600
+        assert patch_res.json()["ref_jpeg_quality"] == 78
+
+        # Re-index stored refs in place and wait briefly for background thread
+        reindex_res = client.post("/api/index/reindex")
+        assert reindex_res.status_code == 200
+        for _ in range(50):
+            st = client.get("/api/index/status").json()
+            if not st["running"]:
+                break
+            time.sleep(0.05)
+        assert client.get("/api/health").json()["needs_reindex"] is False
+
         # Delete single image permanently removes DB row, stored .jpg, and .webp
         del_img = client.delete(f"/api/images/{new_id}")
         assert del_img.status_code == 200

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gc
 import threading
+import time
 from typing import Sequence
 
 import numpy as np
@@ -31,10 +33,52 @@ class SigLIPEmbedder:
         self._model = None
         self._device: str | None = None
         self._dtype: torch.dtype | None = None
+        self._embed_dim: int = 768
+        self._last_used: float = 0.0
+        self._idle_timer: threading.Timer | None = None
 
     @property
     def is_loaded(self) -> bool:
         return self._model is not None
+
+    def _schedule_idle_unload_locked(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        delay = getattr(self.cfg, "gpu_idle_unload_seconds", 0)
+        if delay <= 0 or self._device != "cuda":
+            return
+        timer = threading.Timer(float(delay), self._unload_if_idle)
+        timer.daemon = True
+        timer.start()
+        self._idle_timer = timer
+
+    def _unload_if_idle(self) -> None:
+        delay = getattr(self.cfg, "gpu_idle_unload_seconds", 0)
+        if delay <= 0:
+            return
+        with self._lock:
+            if self._model is None:
+                return
+            if time.monotonic() - self._last_used < float(delay) - 0.5:
+                self._schedule_idle_unload_locked()
+                return
+            self._unload_locked()
+
+    def _unload_locked(self) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        self._model = None
+        self._processor = None
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    def unload(self) -> None:
+        """Release model weights from VRAM/memory immediately."""
+        with self._lock:
+            self._unload_locked()
 
     def get_device_info(self) -> dict:
         device, dtype = (
@@ -69,20 +113,32 @@ class SigLIPEmbedder:
                 self.cfg.siglip_model_id,
                 cache_dir=cache_dir,
             )
-            model = AutoModel.from_pretrained(
-                self.cfg.siglip_model_id,
-                torch_dtype=dtype,
-                cache_dir=cache_dir,
-            ).to(device)
+            try:
+                model = AutoModel.from_pretrained(
+                    self.cfg.siglip_model_id,
+                    dtype=dtype,
+                    cache_dir=cache_dir,
+                ).to(device)
+            except TypeError:
+                model = AutoModel.from_pretrained(
+                    self.cfg.siglip_model_id,
+                    torch_dtype=dtype,
+                    cache_dir=cache_dir,
+                ).to(device)
             model.eval()
 
             self._processor = processor
             self._model = model
             self._device = device
             self._dtype = dtype
+            self._last_used = time.monotonic()
+            self._schedule_idle_unload_locked()
 
     def warmup(self) -> None:
         self._ensure_loaded()
+        with self._lock:
+            self._last_used = time.monotonic()
+            self._schedule_idle_unload_locked()
 
     @staticmethod
     def _l2_normalize(feats: torch.Tensor) -> np.ndarray:
@@ -91,28 +147,36 @@ class SigLIPEmbedder:
 
     @torch.no_grad()
     def _embed_image_chunk(self, images: Sequence[Image.Image]) -> np.ndarray:
-        assert self._processor is not None and self._model is not None
-        assert self._device is not None and self._dtype is not None
-
-        inputs = self._processor(images=list(images), return_tensors="pt").to(self._device)
-        if self._dtype == torch.float16 and "pixel_values" in inputs:
-            inputs["pixel_values"] = inputs["pixel_values"].to(torch.float16)
-
         with self._lock:
+            if self._processor is None or self._model is None:
+                return np.zeros((0, self._embed_dim), dtype=np.float32)
+            assert self._device is not None and self._dtype is not None
+            inputs = self._processor(images=list(images), return_tensors="pt").to(self._device)
+            if self._dtype == torch.float16 and "pixel_values" in inputs:
+                inputs["pixel_values"] = inputs["pixel_values"].to(torch.float16)
             feats = self._model.get_image_features(**inputs)
+            self._last_used = time.monotonic()
+            self._schedule_idle_unload_locked()
         # Handle transformers BaseModelOutputWithPooling vs Tensor across versions
         if not isinstance(feats, torch.Tensor):
             feats = feats.pooler_output if hasattr(feats, "pooler_output") else feats[0]
-        return self._l2_normalize(feats)
+        arr = self._l2_normalize(feats)
+        if arr.ndim == 2 and arr.shape[1] > 0:
+            self._embed_dim = int(arr.shape[1])
+        return arr
 
     def embed_images(self, images: Sequence[Image.Image]) -> np.ndarray:
         """Compute L2-normalized float32 embeddings (N, D), shrinking batch on CUDA OOM."""
         if not images:
-            return np.zeros((0, 768), dtype=np.float32)
+            return np.zeros((0, self._embed_dim), dtype=np.float32)
 
         self._ensure_loaded()
         try:
-            return self._embed_image_chunk(images)
+            res = self._embed_image_chunk(images)
+            if len(res) == 0:
+                self._ensure_loaded()
+                res = self._embed_image_chunk(images)
+            return res
         except torch.OutOfMemoryError:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
@@ -126,19 +190,28 @@ class SigLIPEmbedder:
     @torch.no_grad()
     def embed_text(self, query: str) -> np.ndarray:
         """Compute L2-normalized float32 text embedding (D,)."""
-        self._ensure_loaded()
-        assert self._processor is not None and self._model is not None
-        assert self._device is not None
-
-        inputs = self._processor(
-            text=[query],
-            padding="max_length",
-            truncation=True,
-            return_tensors="pt",
-        ).to(self._device)
-
-        with self._lock:
-            feats = self._model.get_text_features(**inputs)
+        for _ in range(2):
+            self._ensure_loaded()
+            with self._lock:
+                if self._processor is None or self._model is None:
+                    continue
+                assert self._device is not None
+                inputs = self._processor(
+                    text=[query],
+                    padding="max_length",
+                    max_length=64,
+                    truncation=True,
+                    return_tensors="pt",
+                ).to(self._device)
+                feats = self._model.get_text_features(**inputs)
+                self._last_used = time.monotonic()
+                self._schedule_idle_unload_locked()
+                break
+        else:
+            raise RuntimeError("SigLIP model failed to remain loaded for text embedding.")
         if not isinstance(feats, torch.Tensor):
             feats = feats.pooler_output if hasattr(feats, "pooler_output") else feats[0]
-        return self._l2_normalize(feats)[0]
+        arr = self._l2_normalize(feats)[0]
+        if arr.ndim == 1 and arr.shape[0] > 0:
+            self._embed_dim = int(arr.shape[0])
+        return arr

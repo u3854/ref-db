@@ -154,15 +154,18 @@ class IndexStatus(BaseModel):
 
 class AppSettingsResponse(BaseModel):
     image_max_edge: int
+    ref_jpeg_quality: int
     thumb_max_size: int
     pose_max_edge: int
     embed_batch_size: int
+    siglip_model_id: str
     models_dir: str
     data_dir: str
 
 
 class AppSettingsUpdate(BaseModel):
-    image_max_edge: int = Field(ge=0, le=16384)
+    image_max_edge: int | None = Field(default=None, ge=0, le=16384)
+    ref_jpeg_quality: int | None = Field(default=None, ge=30, le=100)
 
 
 class HealthResponse(BaseModel):
@@ -175,6 +178,9 @@ class HealthResponse(BaseModel):
     total_images: int
     total_folders: int
     image_max_edge: int
+    ref_jpeg_quality: int
+    siglip_model_id: str
+    needs_reindex: bool = False
 
 
 class LibraryStatsResponse(BaseModel):

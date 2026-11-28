@@ -155,6 +155,7 @@ class IndexManager:
         self.cfg.ensure_dirs_and_env()
         self.embedder.warmup()
         max_edge = self.db.get_image_max_edge(self.cfg.image_max_edge)
+        ref_quality = self.db.get_ref_jpeg_quality(self.cfg.ref_jpeg_quality)
 
         with self._ingest_lock:
             existing_hashes = self.db.get_existing_hashes()
@@ -228,7 +229,7 @@ class IndexManager:
                     pil_img,
                     self.cfg.refs_dir,
                     ref_name,
-                    quality=self.cfg.ref_jpeg_quality,
+                    quality=ref_quality,
                 )
                 save_thumbnail(
                     pil_img,
@@ -248,6 +249,7 @@ class IndexManager:
 
             inserted_ids = self.db.insert_images_batch(records)
             if inserted_ids:
+                self.db.set_embedding_model(self.cfg.siglip_model_id)
                 self.search_index.reload()
             return {
                 "imported_ids": inserted_ids,
@@ -314,6 +316,7 @@ class IndexManager:
             if total > 0 and not self._cancel_event.is_set():
                 self.embedder.warmup()
                 max_edge = self.db.get_image_max_edge(self.cfg.image_max_edge)
+                ref_quality = self.db.get_ref_jpeg_quality(self.cfg.ref_jpeg_quality)
                 batch_size = max(1, self.cfg.embed_batch_size)
                 added = 0
                 processed = 0
@@ -382,7 +385,7 @@ class IndexManager:
                                     pil_img,
                                     self.cfg.refs_dir,
                                     ref_name,
-                                    quality=self.cfg.ref_jpeg_quality,
+                                    quality=ref_quality,
                                 )
                                 save_thumbnail(
                                     pil_img,
@@ -412,6 +415,8 @@ class IndexManager:
                             errors=errors,
                         )
 
+            if not self._cancel_event.is_set() and (added > 0 or total == 0):
+                self.db.set_embedding_model(self.cfg.siglip_model_id)
             self.db.mark_folder_indexed(folder_id)
             total_in_index = self.search_index.reload()
             cancelled = self._cancel_event.is_set()
@@ -437,4 +442,138 @@ class IndexManager:
                 phase="error",
                 current_file=None,
                 message=f"Indexing failed: {exc}",
+            )
+
+    def start_reindex(self) -> IndexStatus:
+        """Recompute embeddings and 3D poses for all stored references in place."""
+        with self._lock:
+            if self._status.running:
+                raise RuntimeError("Indexing is already in progress.")
+            self._cancel_event.clear()
+            self._status = IndexStatus(
+                running=True,
+                cancelling=False,
+                folder_path=None,
+                phase="reindexing",
+                message="Preparing stored references for re-indexing...",
+            )
+
+        self._publish()
+        self._thread = threading.Thread(
+            target=self._run_reindex_worker,
+            daemon=True,
+            name="ref-db-reindexer",
+        )
+        self._thread.start()
+        return self.get_status()
+
+    def _run_reindex_worker(self) -> None:
+        try:
+            self.cfg.ensure_dirs_and_env()
+            rows = self.db.get_all_images_for_reindex()
+            total = len(rows)
+            self._publish(
+                phase="loading_models" if total > 0 else "finalizing",
+                total=total,
+                processed=0,
+                added=0,
+                skipped_unchanged=0,
+                errors=0,
+                message=(
+                    f"Loading models to re-index {total} stored reference(s)..."
+                    if total > 0
+                    else "No stored references to re-index."
+                ),
+            )
+
+            updated = 0
+            processed = 0
+            errors = 0
+
+            if total > 0 and not self._cancel_event.is_set():
+                self.embedder.warmup()
+                batch_size = max(1, self.cfg.embed_batch_size)
+
+                with self._ingest_lock, PoseExtractor(self.cfg) as pose_extractor:
+                    for start in range(0, total, batch_size):
+                        if self._cancel_event.is_set():
+                            break
+                        chunk = rows[start : start + batch_size]
+                        prepared: list[dict] = []
+                        pil_batch = []
+
+                        for row in chunk:
+                            if self._cancel_event.is_set():
+                                break
+                            self._publish(
+                                phase="reindexing",
+                                current_file=row["filename"],
+                                message=f"Re-indexing {row['filename']} ({processed + 1}/{total})",
+                            )
+                            try:
+                                ref_name = row.get("ref_name") or ""
+                                source_path = (
+                                    self.cfg.refs_dir / ref_name
+                                    if ref_name and (self.cfg.refs_dir / ref_name).exists()
+                                    else Path(row["path"])
+                                )
+                                pil_img, _, _ = open_rgb_exif(
+                                    source_path,
+                                    max_edge=0,
+                                    bg_color=(255, 255, 255),
+                                )
+                                dhash = compute_dhash(pil_img)
+                                poses = pose_extractor.extract(pil_img)
+                                prepared.append(
+                                    {
+                                        "id": int(row["id"]),
+                                        "dhash": dhash,
+                                        "poses_json": json.dumps(poses),
+                                    }
+                                )
+                                pil_batch.append(pil_img)
+                            except Exception:
+                                errors += 1
+                            processed += 1
+
+                        if pil_batch:
+                            embeddings = self.embedder.embed_images(pil_batch)
+                            now = time.time()
+                            updates = []
+                            for idx_item, item in enumerate(prepared):
+                                item["embedding"] = embeddings[idx_item].tobytes()
+                                item["indexed_at"] = now
+                                updates.append(item)
+                            updated += self.db.update_image_reindex_batch(updates)
+                            self.search_index.reload()
+
+                        self._publish(
+                            processed=processed,
+                            added=updated,
+                            errors=errors,
+                        )
+
+            cancelled = self._cancel_event.is_set()
+            if not cancelled:
+                self.db.set_embedding_model(self.cfg.siglip_model_id)
+            total_in_index = self.search_index.reload()
+            final_msg = (
+                f"Cancelled re-indexing ({processed}/{total} processed)."
+                if cancelled
+                else f"Re-indexed {updated} stored reference(s) with {self.cfg.siglip_model_id} (errors: {errors})."
+            )
+            self._publish(
+                running=False,
+                cancelling=False,
+                phase="cancelled" if cancelled else "done",
+                current_file=None,
+                message=final_msg,
+            )
+        except Exception as exc:
+            self._publish(
+                running=False,
+                cancelling=False,
+                phase="error",
+                current_file=None,
+                message=f"Re-indexing failed: {exc}",
             )

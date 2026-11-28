@@ -120,3 +120,13 @@ def test_search_semantic_and_paired_vs_independent(tmp_path: Path):
     assert [m.filename for m in no_head_res.matches] == ["back.png"]
     has_head_res = idx.search(SearchRequest(head_presence="require"), text_embedding=None)
     assert [m.filename for m in has_head_res.matches] == ["multi.png"]
+
+    # Hybrid semantic + pose ranking: equal semantic score breaks ties by closer pose match
+    close_pose_req = SearchRequest(
+        query="cloak",
+        use_torso_yaw=True,
+        torso_yaw=-175.0,
+        torso_tol=20.0,
+    )
+    hybrid_res = idx.search(close_pose_req, text_embedding=_unit([0.0, 0.0, 1.0]))
+    assert [m.filename for m in hybrid_res.matches] == ["back.png", "multi.png"]

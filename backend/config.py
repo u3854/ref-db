@@ -28,24 +28,25 @@ class Settings(BaseSettings):
     mediapipe_dir: Path = PROJECT_ROOT / ".models" / "mediapipe"
     frontend_dist_dir: Path = PROJECT_ROOT / "frontend" / "dist"
 
-    siglip_model_id: str = "google/siglip-base-patch16-224"
+    siglip_model_id: str = "google/siglip2-base-patch16-384"
     face_task_url: str = (
         "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
         "face_landmarker/float16/latest/face_landmarker.task"
     )
     pose_task_url: str = (
         "https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-        "pose_landmarker_full/float16/latest/pose_landmarker_full.task"
+        "pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
     )
 
     # Reduce-only longest-side resize config (px) while preserving aspect ratio.
     # 0 disables reduce-only resizing for full-image processing/serving.
     image_max_edge: int = 1920
-    ref_jpeg_quality: int = 92
+    ref_jpeg_quality: int = 90
     pose_max_edge: int = 1024
     thumb_max_size: int = 480
     thumb_quality: int = 82
-    embed_batch_size: int = 16
+    embed_batch_size: int = 8
+    gpu_idle_unload_seconds: int = 600
     dedup_dhash_max_dist: int = 4
     dedup_siglip_min_sim: float = 0.96
 

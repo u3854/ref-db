@@ -217,6 +217,26 @@ class Database:
         self.set_setting("image_max_edge", str(clamped))
         return clamped
 
+    def get_ref_jpeg_quality(self, default_quality: int) -> int:
+        raw = self.get_setting("ref_jpeg_quality")
+        if raw is None:
+            return default_quality
+        try:
+            return max(30, min(100, int(raw)))
+        except ValueError:
+            return default_quality
+
+    def set_ref_jpeg_quality(self, quality: int) -> int:
+        clamped = max(30, min(100, int(quality)))
+        self.set_setting("ref_jpeg_quality", str(clamped))
+        return clamped
+
+    def get_embedding_model(self) -> str | None:
+        return self.get_setting("embedding_model")
+
+    def set_embedding_model(self, model_id: str) -> None:
+        self.set_setting("embedding_model", model_id)
+
     # ------------------------------------------------------------------
     # Folder CRUD
     # ------------------------------------------------------------------
@@ -379,6 +399,36 @@ class Database:
                 image_ids,
             )
         return ref_names, thumb_names
+
+    def get_all_images_for_reindex(self) -> list[dict]:
+        """Return lightweight metadata for re-indexing stored references in place."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, path, filename, ref_name
+                FROM images
+                ORDER BY id ASC
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_image_reindex_batch(self, updates: list[dict]) -> int:
+        """Update dhash, embedding, poses_json, and indexed_at for existing image rows."""
+        if not updates:
+            return 0
+        with self.connect() as conn:
+            conn.executemany(
+                """
+                UPDATE images
+                SET dhash = :dhash,
+                    embedding = :embedding,
+                    poses_json = :poses_json,
+                    indexed_at = :indexed_at
+                WHERE id = :id
+                """,
+                updates,
+            )
+        return len(updates)
 
     def load_all_for_index(self) -> list[dict]:
         with self.connect() as conn:

@@ -130,9 +130,11 @@ export interface IndexStatus {
 
 export interface AppSettings {
   image_max_edge: number;
+  ref_jpeg_quality: number;
   thumb_max_size: number;
   pose_max_edge: number;
   embed_batch_size: number;
+  siglip_model_id: string;
   models_dir: string;
   data_dir: string;
 }
@@ -147,6 +149,9 @@ export interface HealthResponse {
   total_images: number;
   total_folders: number;
   image_max_edge: number;
+  ref_jpeg_quality?: number;
+  siglip_model_id?: string;
+  needs_reindex?: boolean;
 }
 
 export interface LibraryStatsResponse {

@@ -86,13 +86,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ folder_path: folderPath }),
     }),
+  startReindex: () => jsonFetch<IndexStatus>("/api/index/reindex", { method: "POST" }),
   cancelIndex: () => jsonFetch<IndexStatus>("/api/index/cancel", { method: "POST" }),
   getIndexStatus: () => jsonFetch<IndexStatus>("/api/index/status"),
   getSettings: () => jsonFetch<AppSettings>("/api/settings"),
-  updateSettings: (imageMaxEdge: number) =>
+  updateSettings: (payload: { image_max_edge?: number; ref_jpeg_quality?: number }) =>
     jsonFetch<AppSettings>("/api/settings", {
       method: "PATCH",
-      body: JSON.stringify({ image_max_edge: imageMaxEdge }),
+      body: JSON.stringify(payload),
     }),
   listTags: () => jsonFetch<TagInfo[]>("/api/tags"),
   setImageTags: (imageId: number, tags: string[]) =>

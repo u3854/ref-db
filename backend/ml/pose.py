@@ -90,7 +90,8 @@ def ensure_mediapipe_models(cfg: Settings = settings) -> tuple[Path, Path]:
     """Ensure MediaPipe .task models are cached inside the project .models directory."""
     cfg.ensure_dirs_and_env()
     face_path = cfg.mediapipe_dir / "face_landmarker.task"
-    pose_path = cfg.mediapipe_dir / "pose_landmarker_full.task"
+    pose_filename = Path(cfg.pose_task_url).name or "pose_landmarker_heavy.task"
+    pose_path = cfg.mediapipe_dir / pose_filename
 
     if not face_path.exists():
         urllib.request.urlretrieve(cfg.face_task_url, face_path)
@@ -98,6 +99,34 @@ def ensure_mediapipe_models(cfg: Settings = settings) -> tuple[Path, Path]:
         urllib.request.urlretrieve(cfg.pose_task_url, pose_path)
 
     return face_path, pose_path
+
+
+def _landmarks_confident(
+    world_landmarks: Iterable,
+    norm_landmarks: Iterable | None = None,
+    min_visibility: float = 0.35,
+    min_presence: float = 0.4,
+) -> bool:
+    """Return False when required torso landmarks are off-frame or low-confidence."""
+    for lm in world_landmarks:
+        vis = getattr(lm, "visibility", None)
+        pres = getattr(lm, "presence", None)
+        if vis is not None and float(vis) < min_visibility:
+            return False
+        if pres is not None and float(pres) < min_presence:
+            return False
+    if norm_landmarks is not None:
+        for lm in norm_landmarks:
+            vis = getattr(lm, "visibility", None)
+            pres = getattr(lm, "presence", None)
+            if vis is not None and float(vis) < min_visibility:
+                return False
+            if pres is not None and float(pres) < min_presence:
+                return False
+            y = getattr(lm, "y", None)
+            if y is not None and (float(y) < -0.15 or float(y) > 1.15):
+                return False
+    return True
 
 
 def _bbox_from_landmarks(landmarks: Iterable) -> tuple[float, float, float]:
@@ -209,10 +238,13 @@ def extract_poses_from_rgb(
         for idx, w_lms in enumerate(pose_res.pose_world_landmarks):
             l_sh, r_sh = w_lms[11], w_lms[12]
             l_hip, r_hip = w_lms[23], w_lms[24]
+            n_lms = norm_lms_list[idx] if idx < len(norm_lms_list) else None
+            norm_torso = (n_lms[11], n_lms[12], n_lms[23], n_lms[24]) if n_lms is not None else None
+            if not _landmarks_confident((l_sh, r_sh, l_hip, r_hip), norm_torso):
+                continue
             torso_yaw, torso_lean = torso_landmarks_to_angles(l_sh, r_sh, l_hip, r_hip)
 
-            if idx < len(norm_lms_list):
-                n_lms = norm_lms_list[idx]
+            if n_lms is not None:
                 nl_sh, nr_sh = n_lms[11], n_lms[12]
                 cx = round(0.5 * (float(nl_sh.x) + float(nr_sh.x)), 4)
                 cy = round(0.5 * (float(nl_sh.y) + float(nr_sh.y)), 4)

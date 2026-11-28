@@ -485,7 +485,7 @@ export function App() {
               <span>
                 {importing
                   ? "Importing..."
-                  : `Importing ${indexStatus.processed}/${indexStatus.total || "?"}`}
+                  : `${indexStatus.phase === "reindexing" ? "Re-indexing" : "Importing"} ${indexStatus.processed}/${indexStatus.total || "?"}`}
               </span>
             </button>
           )}
@@ -915,6 +915,22 @@ export function App() {
                 <X size={13} /> Clear
               </button>
             </div>
+          </div>
+        )}
+
+        {health?.needs_reindex && !indexStatus.running && (
+          <div className="toast-banner">
+            <span>
+              Library embeddings were built with an older model. Re-index stored refs in place to use{" "}
+              <strong>{health.siglip_model_id ?? "SigLIP 2"}</strong> + improved 3D pose detection.
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => api.startReindex().catch((err) => setToast(String(err)))}
+            >
+              Re-index Library ({health.total_images})
+            </button>
           </div>
         )}
 

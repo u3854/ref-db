@@ -270,6 +270,10 @@ class SearchIndex:
             )
 
         has_query = text_embedding is not None
+        has_pose_angles = (
+            (req.head_presence != "exclude" and (req.use_head_yaw or req.use_head_pitch))
+            or (req.torso_presence != "exclude" and (req.use_torso_yaw or req.use_torso_lean))
+        )
         scores_vec = (
             embeddings @ text_embedding.astype(np.float32, copy=False)
             if (has_query and embeddings is not None)
@@ -295,7 +299,10 @@ class SearchIndex:
                 continue
 
             sem_score = float(scores_vec[idx]) if scores_vec is not None else pose_score
-            rank_score = sem_score if has_query else pose_score
+            if has_query and has_pose_angles:
+                rank_score = sem_score + 0.06 * pose_score
+            else:
+                rank_score = sem_score if has_query else pose_score
             candidates.append((rank_score, entry, sem_score, pose_score))
 
         candidates.sort(key=lambda item: item[0], reverse=True)
