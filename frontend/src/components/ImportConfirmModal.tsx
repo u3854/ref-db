@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { ImagePlus, Loader2, Plus, Tag, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Crop, ImagePlus, Loader2, Plus, Tag, X } from "lucide-react";
 import type { TagInfo } from "../types/api";
+import { ImageCropModal, type NormalizedCropRect } from "./ImageCropModal";
 
 interface ImportConfirmModalProps {
   files: File[];
@@ -8,6 +9,8 @@ interface ImportConfirmModalProps {
   existingTags: TagInfo[];
   importing: boolean;
   onRemoveFile: (index: number) => void;
+  onReplaceFile: (index: number, nextFile: File) => void;
+  onAddCopyFile?: (index: number, copyFile: File) => void;
   onConfirm: (tags: string[], viewAfterImport: boolean) => void;
   onCancel: () => void;
 }
@@ -25,6 +28,8 @@ export function ImportConfirmModal({
   existingTags,
   importing,
   onRemoveFile,
+  onReplaceFile,
+  onAddCopyFile,
   onConfirm,
   onCancel,
 }: ImportConfirmModalProps) {
@@ -32,6 +37,10 @@ export function ImportConfirmModal({
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState("");
   const [viewAfterImport, setViewAfterImport] = useState(true);
+  const [croppingIndex, setCroppingIndex] = useState<number | null>(null);
+  const cropHistoryRef = useRef(
+    new WeakMap<File, { originalFile: File; cropRect: NormalizedCropRect }>()
+  );
 
   useEffect(() => {
     const urls = files.map((file) => URL.createObjectURL(file));
@@ -45,17 +54,20 @@ export function ImportConfirmModal({
     if (files.length === 0) {
       setSelectedTags([]);
       setTagInput("");
+      setCroppingIndex(null);
+    } else if (croppingIndex !== null && croppingIndex >= files.length) {
+      setCroppingIndex(null);
     }
-  }, [files.length]);
+  }, [files.length, croppingIndex]);
 
   useEffect(() => {
-    if (files.length === 0) return;
+    if (files.length === 0 || croppingIndex !== null) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !importing) onCancel();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [files.length, importing, onCancel]);
+  }, [files.length, croppingIndex, importing, onCancel]);
 
   if (files.length === 0) return null;
 
@@ -81,52 +93,92 @@ export function ImportConfirmModal({
     setSelectedTags((prev) => prev.filter((t) => t.toLowerCase() !== name.toLowerCase()));
   };
 
-  return (
-    <div className="modal-backdrop" onClick={() => (!importing ? onCancel() : undefined)}>
-      <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <ImagePlus size={16} color="#5b8cff" />
-            Confirm Import ({files.length} {files.length === 1 ? "image" : "images"} ·{" "}
-            {sourceType === "paste" ? "Clipboard Paste" : "Files"})
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={onCancel}
-            disabled={importing}
-          >
-            <X size={15} />
-          </button>
-        </div>
+  const activeCropFile = croppingIndex !== null ? files[croppingIndex] ?? null : null;
+  const activeCropMeta = activeCropFile ? cropHistoryRef.current.get(activeCropFile) : undefined;
 
-        <div className="modal-body">
-          <div className="import-preview-grid">
-            {files.map((file, idx) => (
-              <div key={`${file.name}-${file.size}-${idx}`} className="import-preview-card">
-                <div className="import-preview-thumb">
-                  {previews[idx] && <img src={previews[idx]} alt={file.name} />}
-                  <button
-                    type="button"
-                    className="import-remove-btn"
-                    onClick={() => onRemoveFile(idx)}
-                    disabled={importing}
-                    title="Remove from import queue"
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-                <div className="import-preview-meta">
-                  <div className="thumb-title" title={file.name}>
-                    {file.name || "pasted-image.png"}
-                  </div>
-                  <div style={{ fontSize: 10, color: "var(--text-muted)" }}>
-                    {formatFileSize(file.size)}
-                  </div>
-                </div>
-              </div>
-            ))}
+  return (
+    <>
+      <div className="modal-backdrop" onClick={() => (!importing ? onCancel() : undefined)}>
+        <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-header">
+            <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <ImagePlus size={16} color="#5b8cff" />
+              Confirm Import ({files.length} {files.length === 1 ? "image" : "images"} ·{" "}
+              {sourceType === "paste" ? "Clipboard Paste" : "Files"})
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={onCancel}
+              disabled={importing}
+            >
+              <X size={15} />
+            </button>
           </div>
+
+          <div className="modal-body">
+            <div className="import-preview-grid">
+              {files.map((file, idx) => {
+                const isCropped = cropHistoryRef.current.has(file);
+                return (
+                  <div key={`${file.name}-${file.size}-${idx}`} className="import-preview-card">
+                    <div
+                      className="import-preview-thumb"
+                      onClick={() => {
+                        if (!importing) setCroppingIndex(idx);
+                      }}
+                      title="Click to crop image before importing"
+                      style={{ cursor: importing ? "default" : "pointer" }}
+                    >
+                      {previews[idx] && <img src={previews[idx]} alt={file.name} />}
+                      <button
+                        type="button"
+                        className="import-crop-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCroppingIndex(idx);
+                        }}
+                        disabled={importing}
+                        title="Crop image before importing"
+                      >
+                        <Crop size={11} />
+                        <span>Crop</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="import-remove-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveFile(idx);
+                        }}
+                        disabled={importing}
+                        title="Remove from import queue"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                    <div className="import-preview-meta">
+                      <div className="thumb-title" title={file.name}>
+                        {file.name || "pasted-image.png"}
+                      </div>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 6,
+                          fontSize: 10,
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        <span>{formatFileSize(file.size)}</span>
+                        {isCropped && <span className="import-cropped-badge">Cropped</span>}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
 
           <div className="section-card">
             <div className="section-header">
@@ -264,5 +316,39 @@ export function ImportConfirmModal({
         </div>
       </div>
     </div>
+
+    {croppingIndex !== null && activeCropFile && (
+        <ImageCropModal
+          file={activeCropMeta?.originalFile ?? activeCropFile}
+          initialRect={activeCropMeta?.cropRect ?? null}
+          isAlreadyCropped={Boolean(activeCropMeta)}
+          onApply={(croppedFile, cropRect) => {
+            const orig = activeCropMeta?.originalFile ?? activeCropFile;
+            cropHistoryRef.current.set(croppedFile, { originalFile: orig, cropRect });
+            onReplaceFile(croppingIndex, croppedFile);
+            setCroppingIndex(null);
+          }}
+          onSaveAsCopy={
+            onAddCopyFile
+              ? (copyFile, cropRect) => {
+                  const orig = activeCropMeta?.originalFile ?? activeCropFile;
+                  cropHistoryRef.current.set(copyFile, { originalFile: orig, cropRect });
+                  onAddCopyFile(croppingIndex, copyFile);
+                  setCroppingIndex(null);
+                }
+              : undefined
+          }
+          onResetOriginal={
+            activeCropMeta
+              ? () => {
+                  onReplaceFile(croppingIndex, activeCropMeta.originalFile);
+                  setCroppingIndex(null);
+                }
+              : undefined
+          }
+          onCancel={() => setCroppingIndex(null)}
+        />
+      )}
+    </>
   );
 }

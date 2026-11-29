@@ -1143,6 +1143,21 @@ export function App() {
             return remaining.length > 0 ? { ...prev, files: remaining } : null;
           })
         }
+        onReplaceFile={(idx, nextFile) =>
+          setPendingImport((prev) => {
+            if (!prev) return null;
+            const nextFiles = prev.files.map((f, i) => (i === idx ? nextFile : f));
+            return { ...prev, files: nextFiles };
+          })
+        }
+        onAddCopyFile={(idx, copyFile) =>
+          setPendingImport((prev) => {
+            if (!prev) return null;
+            const nextFiles = [...prev.files];
+            nextFiles.splice(idx + 1, 0, copyFile);
+            return { ...prev, files: nextFiles };
+          })
+        }
         onConfirm={handleConfirmImport}
         onCancel={() => {
           if (!importing) setPendingImport(null);
