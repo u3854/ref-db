@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import logging
 import threading
 import time
 from typing import Sequence
@@ -13,6 +14,8 @@ from PIL import Image
 from transformers import AutoModel, AutoProcessor
 
 from backend.config import Settings, settings
+
+logger = logging.getLogger(__name__)
 
 
 def detect_device_and_dtype() -> tuple[str, torch.dtype]:
@@ -99,6 +102,33 @@ class SigLIPEmbedder:
             info["vram_total_mb"] = int(props.total_memory // (1024 * 1024))
         return info
 
+    def _load_pretrained(
+        self,
+        cache_dir: str,
+        dtype: torch.dtype,
+        local_files_only: bool,
+    ) -> tuple:
+        processor = AutoProcessor.from_pretrained(
+            self.cfg.siglip_model_id,
+            cache_dir=cache_dir,
+            local_files_only=local_files_only,
+        )
+        try:
+            model = AutoModel.from_pretrained(
+                self.cfg.siglip_model_id,
+                dtype=dtype,
+                cache_dir=cache_dir,
+                local_files_only=local_files_only,
+            )
+        except TypeError:
+            model = AutoModel.from_pretrained(
+                self.cfg.siglip_model_id,
+                torch_dtype=dtype,
+                cache_dir=cache_dir,
+                local_files_only=local_files_only,
+            )
+        return processor, model
+
     def _ensure_loaded(self) -> None:
         if self._model is not None and self._processor is not None:
             return
@@ -109,22 +139,32 @@ class SigLIPEmbedder:
             cache_dir = str(self.cfg.hf_cache_dir.resolve())
             device, dtype = detect_device_and_dtype()
 
-            processor = AutoProcessor.from_pretrained(
-                self.cfg.siglip_model_id,
-                cache_dir=cache_dir,
-            )
-            try:
-                model = AutoModel.from_pretrained(
-                    self.cfg.siglip_model_id,
+            if getattr(self.cfg, "hf_prefer_local_cache", True):
+                try:
+                    processor, model = self._load_pretrained(
+                        cache_dir=cache_dir,
+                        dtype=dtype,
+                        local_files_only=True,
+                    )
+                except (OSError, ValueError) as exc:
+                    logger.info(
+                        "Local cache miss for %s (%s); fetching from Hugging Face Hub.",
+                        self.cfg.siglip_model_id,
+                        exc,
+                    )
+                    processor, model = self._load_pretrained(
+                        cache_dir=cache_dir,
+                        dtype=dtype,
+                        local_files_only=False,
+                    )
+            else:
+                processor, model = self._load_pretrained(
+                    cache_dir=cache_dir,
                     dtype=dtype,
-                    cache_dir=cache_dir,
-                ).to(device)
-            except TypeError:
-                model = AutoModel.from_pretrained(
-                    self.cfg.siglip_model_id,
-                    torch_dtype=dtype,
-                    cache_dir=cache_dir,
-                ).to(device)
+                    local_files_only=False,
+                )
+
+            model = model.to(device)
             model.eval()
 
             self._processor = processor

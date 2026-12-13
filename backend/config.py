@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     frontend_dist_dir: Path = PROJECT_ROOT / "frontend" / "dist"
 
     siglip_model_id: str = "google/siglip2-base-patch16-384"
+    hf_prefer_local_cache: bool = True
     face_task_url: str = (
         "https://storage.googleapis.com/mediapipe-models/face_landmarker/"
         "face_landmarker/float16/latest/face_landmarker.task"
